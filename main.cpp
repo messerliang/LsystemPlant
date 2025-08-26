@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 #include <random>
+#include <memory>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -23,17 +24,24 @@ struct Node
 {
 	int Id;
 	glm::vec3 Position;
-	int NextId = -1;
+	glm::vec3 TanDir;							//	横向切线方向
+	std::shared_ptr<Node> NextNode=nullptr;
 
 	float Size=0;
 	bool IsLeaf;
-	Node() :Id(0), Position(0), IsLeaf(false) {}
-	Node(float v) :Id(0), Position(v),IsLeaf(false) {}
+	Node() :Id(0), Position(0), IsLeaf(false),TanDir(1.0,0.0,0.0) {}
+	Node(float v) :Id(0), Position(v),IsLeaf(false), TanDir(1.0, 0.0, 0.0) {}
 };
 
 float GenRandom(float minVal, float maxVal)
 {
-	return minVal + ((float)rand()) / RAND_MAX * (maxVal - minVal);
+	std::random_device rd;
+
+	// 用 Mersenne Twister 算法作为生成器
+	std::mt19937 gen(rd());
+	std::uniform_real_distribution<> distReal(minVal, maxVal);
+	//return minVal + ((float)rand()) / RAND_MAX * (maxVal - minVal);
+	return distReal(gen);
 }
 
 // 将轴在给定的一个圆锥面上进行偏移
@@ -48,8 +56,8 @@ glm::vec3 ForwardDeviate(glm::vec3 v,float minAngleRadian, float maxAngleRadian 
 	glm::vec3 w = glm::normalize(glm::cross(v, u));
 
 	// 随机角度
-	float theta = minAngleRadian + ((float)rand() / RAND_MAX) * (maxAngleRadian - minAngleRadian); // 偏移角，弧度
-	float phi = ((float)rand() / RAND_MAX) * 2.0f * PI; // 绕v旋转
+	float theta = GenRandom(minAngleRadian, maxAngleRadian); // 偏移角，弧度
+	float phi = GenRandom(0.0f,2.0f * PI); // 绕v旋转
 
 	// 在局部坐标系下：v朝z轴，u和w是正交基
 	glm::vec3 newDir =
@@ -57,6 +65,183 @@ glm::vec3 ForwardDeviate(glm::vec3 v,float minAngleRadian, float maxAngleRadian 
 		(u * cos(phi) + w * sin(phi)) * sin(theta);
 
 	return glm::normalize(newDir);
+}
+
+// 生成一个绕某根轴旋转的矩阵
+glm::mat4 RotateMatrixAlongAxis(const glm::vec3& axis, float angleRadian)
+{
+	return glm::rotate(glm::mat4(1.0f), angleRadian, axis);
+}
+
+class LSystemTree
+{
+public:
+	LSystemTree():OriginPoint(0.0f)
+	{
+	}
+
+public:
+
+	struct	NodeState
+	{
+		float Width = 1.0f;
+		float SegmentLength = 10.0f;
+		float DivergenceAngle1 = 94.74;
+		float DivergenceAngle2 = 132.63;
+		float BranchingAngle = 18.95;
+		float Lr = 1.0 / 1.109;
+		float Wr = 1.0 / 1.732;
+		float E = 0.27;
+		glm::vec3 TropismVector = glm::vec3(0.0f, 1.0f, 0.0f);
+		glm::vec3 HeadDirection = glm::vec3(0.0f, 1.0f, 0.0f);
+		glm::vec3 LeftDirection = glm::vec3(-1.0f, 0.0f, 0.0f);
+		glm::vec3 UpDirection = glm::vec3(0.0f, 0.0f, 1.0f);
+
+	};
+
+	glm::vec3 OriginPoint = glm::vec3(0.0f);
+	glm::vec3 CurrentPoint = glm::vec3(0.0f);
+	std::vector<std::shared_ptr<Node>> Points;
+	std::shared_ptr<Node> CurrentNodePtr = nullptr;
+	std::vector<unsigned int> NodeIndices;
+
+	void AFunction(int CurIteration, int MaxIteration, NodeState nodeState);
+	void FFunction(NodeState nodeState);
+	// 更新旋转后的信息
+	void UpdateRotateState(const glm::vec3 axis, float AngleDegree, NodeState& nodeState);
+
+	void Generate(int Iteration, float W = .15f, float L = .5f);
+	
+	std::string Axiom = "!FFFFlA";
+	std::unordered_map<char, std::string> Rule = {
+		{'A', "!F[&FA]l[&FA]L[&FA]"},
+	};
+	std::string GenString = "";
+};
+
+
+void LSystemTree::Generate(int Iteration, float W, float L)
+{
+	GenString = Axiom;
+	for (int i = 0; i < Iteration; ++i)
+	{
+		std::string buf="";
+		for (auto ch : GenString)
+		{
+			if (Rule.count(ch))
+			{
+				buf += Rule[ch];
+			}
+			else
+			{
+				buf += ch;
+			}
+		}
+		GenString = buf;
+	}
+	std::cout << "Lsystem gen string: " << GenString << std::endl;
+	std::vector<NodeState> nodeStateStack;
+	NodeState nodeState;
+	nodeState.Width = W; // 初始化宽度
+	nodeState.SegmentLength = L;
+
+	//for (auto ch : GenString)
+	//{
+	//	if ('!' == ch)
+	//	{
+	//		nodeState.Width *= nodeState.Wr;
+	//	}
+	//	else if ('F' == ch)
+	//	{
+
+	//	}
+	//}
+
+	// 起点
+	auto originNode = std::make_shared<Node>();
+	originNode->Id = 0;
+	originNode->Position = OriginPoint;
+	originNode->TanDir = glm::vec3(-1.0f, 0.0f, 0.0f);
+	originNode->IsLeaf = false;
+	originNode->Size = nodeState.Width;
+
+	CurrentPoint = OriginPoint;
+	CurrentNodePtr = originNode;
+	Points.push_back(originNode);
+
+	FFunction(nodeState);
+	UpdateRotateState(nodeState.HeadDirection, 40, nodeState);
+	AFunction(0, Iteration, nodeState);
+}
+
+void LSystemTree::AFunction(int CurIteration, int MaxIteration, NodeState nodeState)
+{
+	if (CurIteration > MaxIteration)
+	{
+		return;
+	}
+	nodeState.Width *= nodeState.Wr;
+	FFunction(nodeState);
+
+
+	for (int i = 0; i < 2; ++i)
+	{
+		// 模拟分支入栈，记录节点
+		std::shared_ptr<Node> CurrentNodePtrBackup = CurrentNodePtr;
+		NodeState nodeStateBackup = nodeState;
+		glm::vec3 CurrentPointBackup = CurrentPoint;
+		if (1 == i)
+		{
+			UpdateRotateState(nodeState.HeadDirection, nodeState.DivergenceAngle1, nodeState);
+		}
+		else if (2 == i)
+		{
+			UpdateRotateState(nodeState.HeadDirection, nodeState.DivergenceAngle2, nodeState);
+		}
+
+		UpdateRotateState(nodeState.LeftDirection, nodeState.BranchingAngle, nodeState);
+		FFunction(nodeState);
+		AFunction(CurIteration + 1, MaxIteration, nodeState);
+		// 出栈恢复
+		CurrentNodePtr = CurrentNodePtrBackup;
+		nodeState = nodeStateBackup;
+		CurrentPoint = CurrentPointBackup;
+	}
+
+}
+void LSystemTree::FFunction(NodeState nodeState)
+{
+	glm::vec3 HT_Perpencular = glm::cross(nodeState.HeadDirection, nodeState.TropismVector);
+	float alpha = nodeState.E * glm::length(HT_Perpencular);
+
+	if (alpha > 0.0001)
+	{
+		UpdateRotateState(HT_Perpencular, alpha, nodeState);
+	}
+
+	CurrentPoint += nodeState.SegmentLength * nodeState.HeadDirection;
+
+	auto newNode = std::make_shared<Node>();
+	newNode->Id = Points.size();
+	newNode->Position = CurrentPoint;
+	newNode->TanDir = nodeState.LeftDirection;
+	newNode->Size = nodeState.Width;
+	newNode->IsLeaf = false;
+
+
+	NodeIndices.push_back(CurrentNodePtr->Id);
+	NodeIndices.push_back(newNode->Id);
+	CurrentNodePtr->NextNode = newNode;
+	CurrentNodePtr = newNode;
+	Points.push_back(newNode);
+}
+
+void LSystemTree::UpdateRotateState(const glm::vec3 axis, float AngleDegree, NodeState& nodeState)
+{
+	glm::mat4 RM = RotateMatrixAlongAxis(axis, glm::radians(AngleDegree));
+	nodeState.HeadDirection = glm::normalize(RM * glm::vec4(nodeState.HeadDirection, 1.0));
+	nodeState.LeftDirection = glm::normalize(RM * glm::vec4(nodeState.LeftDirection, 1.0));
+	nodeState.UpDirection = glm::normalize(RM * glm::vec4(nodeState.UpDirection, 1.0));
 }
 
 std::string GenAxiomRule(int iteration)
@@ -82,6 +267,35 @@ std::string GenAxiomRule(int iteration)
 		{'F', "FF"},
 		{'X', "F+[[X]-X]-F[-FX]+X"},
 	};
+
+	// 测试
+	axiom = "X";
+	rules = {
+		{'X', "F[+X][-X][+F][-X]FX"},
+		{'F', "FF"},
+	};
+
+	// 测试
+	axiom = "X";
+	rules = {
+		{'X', "F[+X]F[-X]+X"},
+		{'F', "FF"},
+	};
+
+	axiom = "F";
+	rules = {
+		{'X', "F[+X]F[-X]+X"},
+		{'F', "F[+F]F[-F][F]"},
+	};
+	axiom = "X";
+	rules = {
+		{'X', "F[+X]F[-X]+X"},
+		{'F', "FF"},
+	};
+
+
+
+
 
 	std::string s = axiom;
 	std::string sBuf = "";
@@ -209,26 +423,31 @@ int main() {
 
 
 
-		int iteration = 4;
+		int iteration = 5;
 		std::string Rule = GenAxiomRule(iteration);
 		std::cout << "aximos: " << Rule << std::endl;
 
 
-		std::vector<Node> Points;		 // 各个节点
+		std::vector<std::shared_ptr<Node>> Points;		 // 各个节点
 		float BaseRadias = 0.25f;			// 树越往上长，半径越小
 		int LevelUp = 0;					// 往上长的阶数
 		int BranchLevel = 0;				// 第几个分支
 		int ForwardLevel = 0;         // 当前分支是生长程度
-		Node Origin(0.0f);						// 起点
-		Origin.Size = BaseRadias;
+		std::shared_ptr<Node> Origin=std::make_shared<Node>(0.0f);						// 起点
+		Origin->Size = BaseRadias;
 		glm::vec3 Forward(0.0f, 1.0f, 0.0f); // 前进方向
-		Node CurrentPoint = Origin;			// 当前点位置
-		std::vector<Node> PositionStack;	// 节点堆栈
+		std::shared_ptr<Node>CurrentPoint = Origin;			// 当前点位置
+		
+		std::vector<std::shared_ptr<Node>> PositionStack;	// 节点堆栈
 		std::vector<glm::vec3>	DirStack;			// 堆栈
 		std::vector<unsigned int> PointPositionsIndices;  // 每两个下标构成一个直线
 
 		std::vector<int> ForwardLevelStack;	// forward 次数的堆栈
+		glm::vec3 UpDir(0.0f, 1.0f, 0.0);	// 上向量
 
+		float angleDegreeZ = 0.0f;			// 绕 Z 轴旋转的角度
+		glm::mat4 RotateMatZP = RotateMatrixAlongAxis(glm::vec3(0.0f, 0.0f, 1.0f), glm::radians(20.0f));
+		glm::mat4 RotateMatZN = RotateMatrixAlongAxis(glm::vec3(0.0f, 0.0f, 1.0f), glm::radians(-20.0f));
 		Points.emplace_back(Origin); 
 
 
@@ -241,23 +460,33 @@ int main() {
 			if ('F' == c)
 			{
 				ForwardLevel++;
-
-				PointPositionsIndices.push_back(CurrentPoint.Id); // 记录起点的 index
+				PointPositionsIndices.push_back(CurrentPoint->Id); // 记录起点的 index
+				auto newNode = std::make_shared<Node>(0.0f);
+				newNode->Id = Points.size();
 				glm::vec3 Dir = (BranchLevel) ? ForwardDeviate(Forward, PI / 24, PI / 16) : Forward;
 				float Scale = (i == 0) ? 0.1f : GenRandom(0.1, 0.2);
-				CurrentPoint.Position = CurrentPoint.Position + Dir * Scale; // 更新位置
-				CurrentPoint.Id = Points.size();						 // 更新下标索引
+				newNode->Position = CurrentPoint->Position + Dir * Scale;
+
+		
 				float radiasScale = std::exp(-(0.05 + 0.05 * (1 - std::exp(-(float)BranchLevel / iteration))) * ForwardLevel); //1 /(1 + 0.5 * ForwardLevel)
-				CurrentPoint.Size = radiasScale * BaseRadias;
+				newNode->Size = radiasScale * BaseRadias;
 
 
-				PointPositionsIndices.push_back(CurrentPoint.Id); // 记录终点的 index
+				PointPositionsIndices.push_back(newNode->Id); // 记录终点的 index
+				CurrentPoint->NextNode = newNode;
 
-
-				
+				// 更新新节点的切线
+				glm::vec3 tanDir = glm::normalize(glm::cross(UpDir, Forward));
+				newNode->TanDir = tanDir;
+				CurrentPoint = newNode;
+				// 生成叶片
+				if (BranchLevel >= 2 && (rand() % 100) < 180)
+				{
+					newNode->IsLeaf = true;
+				}
 
 				// 更新全部顶点
-				Points.push_back(CurrentPoint);
+				Points.push_back(newNode);
 
 
 			}
@@ -268,9 +497,16 @@ int main() {
 				DirStack.push_back(Forward);
 				ForwardLevelStack.push_back(ForwardLevel);
 			}
-			else if ('+' == c || '-' == c)
+			else if ('+' == c)
 			{
-				Forward = ForwardDeviate(Forward, PI/6, PI/4.0f);
+				angleDegreeZ += 20.0f;
+				//Forward = ForwardDeviate(Forward, PI/6, PI/5.0f);
+				Forward = RotateMatZP * glm::vec4(Forward, 1.0f);
+			}
+			else if ('-' == c)
+			{
+				angleDegreeZ -= 20.0f;
+				Forward = RotateMatZN * glm::vec4(Forward, 1.0f);
 			}
 			else if (']' == c)
 			{
@@ -285,36 +521,56 @@ int main() {
 				ForwardLevelStack.pop_back();
 			}
 		}
-
+		LSystemTree Lst;
+		Lst.Generate(5);
+		std::cout << "lsystem tree: points num: " << Lst.Points.size() << std::endl;
 		// 提取顶点数据信息
 		std::vector<float> PositionsBuffer;
-		for (auto& node : Points)
+		for (auto& node : Lst.Points)
 		{
-			PositionsBuffer.push_back(node.Position.x);
-			PositionsBuffer.push_back(node.Position.y);
-			PositionsBuffer.push_back(node.Position.z);
-			PositionsBuffer.push_back(node.Size);
-			PositionsBuffer.push_back(node.IsLeaf);
+			PositionsBuffer.push_back(node->Position.x);
+			PositionsBuffer.push_back(node->Position.y);
+			PositionsBuffer.push_back(node->Position.z);
+			PositionsBuffer.push_back(node->TanDir.x);
+			PositionsBuffer.push_back(node->TanDir.y);
+			PositionsBuffer.push_back(node->TanDir.z);
+			PositionsBuffer.push_back(node->Size);
+			if (node->NextNode == nullptr || node->IsLeaf) { // 根据是不是有下一个节点，来判断当前是不是叶节点
+				PositionsBuffer.push_back(1);
+				//std::cout << "leaf" << std::endl;
+			}
+			else {
+				PositionsBuffer.push_back(0);
+			}
+			
 		}
 		std::cout << "total num of points: " << Points.size() << std::endl;
 		// 构建顶点几何
 		Shader* LsysShaderPtr = new Shader("shader/LsystemPlant/Lsys.vert", "shader/LsystemPlant/Lsys.frag", "shader/LsystemPlant/Lsys.geom");
 		VertexBuffer* LsysVbPtr = new VertexBuffer(PositionsBuffer.data(), PositionsBuffer.size() * sizeof(PositionsBuffer[0]));
 		LsysVbPtr->Push<float>(3, false);
+		LsysVbPtr->Push<float>(3, false);
 		LsysVbPtr->Push<float>(1, false);
 		LsysVbPtr->Push<float>(1, false);
-		IndexBuffer* LsysIbPtr = new IndexBuffer(PointPositionsIndices.data(), PointPositionsIndices.size());;
+		//IndexBuffer* LsysIbPtr = new IndexBuffer(PointPositionsIndices.data(), PointPositionsIndices.size());;
+		IndexBuffer* LsysIbPtr = new IndexBuffer(Lst.NodeIndices.data(), Lst.NodeIndices.size());;
 		LsysIbPtr->Bind();
 		VertexArray* LsysVaPtr = new VertexArray(LsysVbPtr, LsysIbPtr);
 		//std::cout << sizeof(glm::vec3) << std::endl;
-		std::cout << "line indices: \n";
-		for (int i = 0; i < PointPositionsIndices.size() /2; ++i) {
-			std::cout << "line: " << PointPositionsIndices[i * 2] << " " << PointPositionsIndices[i * 2 + 1] << std::endl;
-		}
+		//std::cout << "line indices: \n";
+		//for (int i = 0; i < PointPositionsIndices.size() /2; ++i) {
+		//	std::cout << "line: " << PointPositionsIndices[i * 2] << " " << PointPositionsIndices[i * 2 + 1] << std::endl;
+		//}
 		std::cout << "line index size: " << LsysIbPtr->GetCount() << std::endl;
+		
 
-
+		glEnable(GL_DEPTH_TEST);   // 开启深度测试
+		glDepthFunc(GL_LESS);      // 指定深度比较方式（默认是 GL_LESS）
+		glfwWindowHint(GLFW_SAMPLES, 4);
 		while (!glfwWindowShouldClose(window)) {
+
+			float currentTime = glfwGetTime();
+
 			glfwGetFramebufferSize(window, &screenWidth, &screenHeight);
 			glViewport(0, 0, screenWidth, screenHeight);
 			// render here
@@ -323,10 +579,13 @@ int main() {
 
 			camera.updateCamera(window);
 
+			//glm::mat4 model(1.0f);
+			//model = glm::rotate(model, 0.1f * currentTime, glm::vec3(0.0f, 1.0f, 0.0f));
 
 
 			LsysShaderPtr->Use();
 			LsysShaderPtr->setView(camera, window);
+			//LsysShaderPtr->SetUniformMat4(model, "model");
 			LsysShaderPtr->SetUniform1f(0.02f, "lineWidth");
 			LsysShaderPtr->SetUniform1i(8, "segmentsNumber");
 			LsysVaPtr->Bind();
